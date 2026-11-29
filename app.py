@@ -1,5 +1,5 @@
 # ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  CORZYNTH v10.15                                                         ║
+# ║  CORZYNTH v11.2                                                          ║
 # ║  Physics-Based Corrosion Model — de Waard-Milliams (1991)                ║
 # ║  CALIBRATED: FeCO3 credit → protected wells give ~10 yr life (±variance)║
 # ║  + HOME PAGE with Complete User Guide                                    ║
@@ -94,14 +94,34 @@ def save_result_csv(v, rate, life_raw, risk, filename=None):
         "Corrosion Rate (mm/yr)": round(rate, 4),
         "Remaining Life (yrs)": round(min(life_raw, DESIGN_LIFE), 1),
         "Risk": risk,
+        "Run ID": run_id(v),
+        "Engine Version": ENGINE_VERSION,
     }
  
     df_new = pd.DataFrame([row])
  
     if os.path.exists(filename):
-        df_new.to_csv(filename, mode="a", header=False, index=False, encoding="utf-8-sig")
+        try:
+            old_cols = list(pd.read_csv(filename, nrows=0).columns)
+        except Exception:
+            old_cols = None
+        missing_cols = ([c for c in df_new.columns if c not in old_cols]
+                        if old_cols is not None else [])
+        if missing_cols:
+            # older file without the new columns: add them, keep every old row
+            old = pd.read_csv(filename, dtype={"Run ID": str})
+            for c in missing_cols:
+                old[c] = ""
+            pd.concat([old, df_new], ignore_index=True).to_csv(
+                filename, index=False, encoding="utf-8-sig")
+        else:
+            if old_cols is not None:
+                df_new = df_new.reindex(columns=old_cols)   # keep columns aligned with the file
+            df_new.to_csv(filename, mode="a", header=False, index=False, encoding="utf-8-sig")
     else:
         df_new.to_csv(filename, index=False, encoding="utf-8-sig")
+ 
+    save_run_record(v, rate, life_raw, risk)
  
     audit_log("save_result", detail=f"{v.get('well_name', '')} -> {filename}")
     return filename
@@ -150,6 +170,7 @@ WELL_HEADER_MAP = [
     ("startswith", "residualinhibitorppm", "rppm"),
     ("startswith", "residualppm", "rppm"),
     ("startswith", "residualinhibitorquarts", "rqt"),
+    ("startswith", "inhibitoravailability", "avail"),
 ]
  
 # suffix: (label, min, max, kind) — limits match the number_input widgets
@@ -173,6 +194,7 @@ WELL_NUM_SPEC = {
     "dqt": ("Inhibitor (quarts/MMscfd)", 0.0, 10.0, "float"),
     "rqt": ("Residual Inhibitor (quarts/day)", 0.0, 500.0, "float"),
     "rppm": ("Residual Inhibitor (ppm)", 0.0, 1e9, "float"),
+    "avail": ("Inhibitor Availability", 0.0, 95.0, "float"),
 }
 # dose / residual fields are unit-converted, not copied straight into a widget
 WELL_DERIVED = {"dppm", "dqd", "dqt", "rqt", "rppm"}
@@ -186,20 +208,21 @@ WELL_TEMPLATE_HEADERS = [
     "Chlorides (mg/L)", "Inhibitor Type", "Inhibitor Dose (ppm)",
     "Inhibitor Dose (quarts/day)", "Inhibitor (quarts/MMscfd) - gas lines only",
     "Residual Inhibitor (quarts/day)", "Residual Inhibitor (ppm)",
+    "Inhibitor Availability (%)",
 ]
 WELL_TEMPLATE_EXAMPLES = [
     ["EXAMPLE Oil Well", "Crude Oil", 6, 0.65, 150, 1000, 2000, 500, 5, 8, 3, 10,
      "API 5L X52", "Good", "Yes", 1.0, 10, 6.5, 15000, "Film-Forming Amine",
-     30, "", "", "", 30],
+     30, "", "", "", 30, 90],
     ["EXAMPLE Water Line", "Water", 6, 0.65, 140, 800, 0, 5000, 0, 8, 3, 10,
      "API 5L X52", "Good", "Yes", 0.5, 5, 6.5, 15000, "Film-Forming Amine",
-     "", 33.6, "", 33.6, ""],
+     "", 33.6, "", 33.6, "", 90],
     ["EXAMPLE Gas Line", "Natural Gas", 8, 0.70, 160, 1200, 200, 100, 15, 9, 3.5, 5,
      "API 5L X60", "Fair", "No", 3.5, 50, 6.0, 20000, "Imidazoline",
-     "", "", 1.5, "", 30],
+     "", "", 1.5, "", 30, 90],
     ["EXAMPLE Multiphase Line", "Multiphase", 6, 0.65, 150, 1000, 3000, 1500, 8, 8, 3, 10,
      "API 5L X52", "Good", "Yes", 2.5, 20, 6.5, 15000, "Film-Forming Amine",
-     30, "", "", 7.5, ""],
+     30, "", "", 7.5, "", 90],
 ]
  
  
@@ -210,7 +233,8 @@ def well_template_csv():
     w.writerow(["# CORZYNTH WELL DATA TEMPLATE - one row per well. Do not rename or delete the header row."])
     w.writerow(["# Dose: fill ONE of Inhibitor Dose (ppm) / Inhibitor Dose (quarts/day) / Inhibitor (quarts/MMscfd - gas lines). "
                 "Residual: fill ONE of Residual Inhibitor (quarts/day) / Residual Inhibitor (ppm). "
-                "Corzynth converts the units automatically using the Water Rate."])
+                "Corzynth converts the units automatically using the Water Rate. "
+                "Inhibitor Availability (%) is optional (default 90, maximum 95)."])
     w.writerow(["# Use plain numbers only (no units, no formulas). Delete the EXAMPLE rows before uploading your own wells."])
     w.writerow(["# Fluid: Crude Oil / Natural Gas / Water / Multiphase. Material Grade, Coating Condition and Inhibitor Type "
                 "must match the app lists. Cathodic Protection: Yes or No."])
@@ -477,7 +501,7 @@ def apply_well_to_inputs(key_prefix, rec, d):
 #   • Login lock-out, audit log, sign-out
 #   • Word-report extension (original report function untouched)
 # ══════════════════════════════════════════════════════════════════════════
-ENGINE_VERSION = "10.16"
+ENGINE_VERSION = "11.2"
 AUDIT_FILE = "corzynth_audit_log.csv"
 LOGIN_MAX_FAILS = 5
 LOGIN_LOCK_SECONDS = 300
@@ -557,9 +581,25 @@ def login_ok(u):
  
  
 # ── Reproducibility ────────────────────────────────────────────────────────
-def run_id(v):
+def _run_hash(v):
     s = json.dumps(v, sort_keys=True, default=str)
-    return hashlib.sha256(s.encode("utf-8")).hexdigest()[:10].upper()
+    return hashlib.sha256(s.encode("utf-8")).hexdigest().upper()
+ 
+ 
+def run_id_legacy(v):
+    """Run ID format used before v11.0 (first 10 hex characters)."""
+    return _run_hash(v)[:10]
+ 
+ 
+def run_id(v):
+    """10-character Run ID. An ID that spreadsheets would misread as a number in
+    scientific notation (for example 9228698E07) is never produced."""
+    h = _run_hash(v)
+    for i in range(len(h) - 9):
+        rid = h[i:i + 10]
+        if not re.fullmatch(r"\d+E\d+", rid):
+            return rid
+    return h[:10]
  
  
 # ── Confidence range (one simple, consistent band around the model result) ─
@@ -716,6 +756,137 @@ def make_word_report_plus(proj_df, wt, rate, life_raw, v, steps, redose_df,
 # ── End Advanced Analytics & Security Add-ons ──
  
  
+# ── Run records: save every input under its Run ID, reproduce by Run ID ────
+RUN_TAB_NAMES = {"oil": "🛢️ Oil Line", "water": "💧 Water Line",
+                 "gas": "⛽ Natural Gas Line", "multi": "🫧 Multiphase Line"}
+ 
+ 
+def user_runs_file():
+    """Per-user file holding the full inputs of every saved result."""
+    return user_csv_file().replace("corzynth_results_", "corzynth_runs_", 1).replace(".csv", ".jsonl")
+ 
+ 
+def save_run_record(v, rate, life_raw, risk):
+    """Store every input of a saved result under its Run ID (this user only)."""
+    try:
+        rid = run_id(v)
+        fn = user_runs_file()
+        if os.path.exists(fn):
+            with open(fn, "r", encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        if json.loads(line).get("run_id") == rid:
+                            return rid
+                    except Exception:
+                        continue
+        line_type = well_line_type(v.get("fluid", "")) or "oil"
+        rec = {"run_id": rid, "engine": ENGINE_VERSION,
+               "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+               "line": line_type, "well": str(v.get("well_name", "")),
+               "rate": float(rate), "life_raw": float(life_raw), "risk": risk,
+               "inputs": v}
+        with open(fn, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, default=str) + "\n")
+        return rid
+    except Exception:
+        return None
+ 
+ 
+def read_run_records(limit=None):
+    fn = user_runs_file()
+    recs = []
+    if os.path.exists(fn):
+        with open(fn, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    recs.append(json.loads(line))
+                except Exception:
+                    continue
+    return recs[-limit:] if limit else recs
+ 
+ 
+def restore_run_by_id():
+    """Callback: restore the inputs AND the exact result of a saved Run ID."""
+    ss = st.session_state
+ 
+    def _msg(level, text, notes=None):
+        ss["repro_msg"] = (level, text, notes or [])
+ 
+    m = re.search(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{10}(?![0-9A-Fa-f])", str(ss.get("repro_rid", "")))
+    if not m:
+        _msg("error", "A Run ID has 10 characters (0-9 and A-F), for example E3E9932145.")
+        return
+    rid = m.group(0).upper()
+ 
+    rec = None
+    for r in read_run_records():
+        if str(r.get("run_id", "")).upper() == rid:
+            rec = r
+    if rec is None:
+        _msg("error", f"Run ID {rid} was not found in your account. Only results you saved with "
+                      f"“💾 Save Results to Database” can be reproduced.")
+        return
+ 
+    v = rec.get("inputs")
+    if not isinstance(v, dict) or rid not in (run_id(v), run_id_legacy(v)):
+        _msg("error", f"The saved record for {rid} failed its integrity check and was not restored.")
+        return
+    try:
+        rate, life, life_raw, risk, emoji, steps = full_calculation(v)
+    except Exception as e:
+        _msg("error", f"Could not recompute this Run ID: {e}")
+        return
+ 
+    kp = rec.get("line") if rec.get("line") in RUN_TAB_NAMES else (well_line_type(v.get("fluid", "")) or "oil")
+    ss[f"{kp}_result"] = (v, rate, life, life_raw, risk, emoji, steps)
+ 
+    # put the inputs back into the Prediction widgets too
+    raw = {"dia": v.get("diameter"), "sg": v.get("gas_sg"), "ftemp": v.get("temp"),
+           "lp": v.get("pressure"), "oil": v.get("oil_rate"), "water": v.get("water_rate"),
+           "gas": v.get("gas_rate"), "wt": v.get("wt"), "min_wall": v.get("min_required_wall"),
+           "svc": v.get("service_years"), "co2": v.get("co2"), "h2s": v.get("h2s"),
+           "ph": v.get("ph"), "cl": v.get("chlorides"), "rqt": v.get("residual_qt"),
+    }
+    if kp == "gas":
+        g, q = _well_float(v.get("gas_rate")), _well_float(v.get("daily_qt"))
+        if g and g > 0 and q is not None:
+            raw["dqt"] = q / g
+    else:
+        raw["dppm"] = v.get("dose")
+    for k, x in raw.items():
+        x = _well_float(x)
+        if x is None or k not in WELL_NUM_SPEC:
+            continue
+        _, lo, hi, kind = WELL_NUM_SPEC[k]
+        c = min(max(x, lo), hi)
+        ss[f"{kp}_{k}"] = int(round(c)) if kind == "int" else float(c)
+    for suffix, key, options in (("mat", "material", MATERIAL_GRADES),
+                                 ("coat", "coating_condition", COATING_CONDITIONS),
+                                 ("itype", "itype", INHIBITOR_TYPES),
+                                 ("cp", "cp_on", ["Yes", "No"])):
+        hit = _well_pick(options, v.get(key, ""))
+        if hit:
+            ss[f"{kp}_{suffix}"] = hit
+    if v.get("well_name"):
+        ss[f"{kp}_wellname"] = _well_safe_text(v["well_name"], 60)
+ 
+    notes = []
+    try:
+        if abs(float(rec.get("rate")) - float(rate)) > 1e-9:
+            notes.append(f"The model has changed since this result was saved (saved with engine "
+                         f"v{rec.get('engine', '?')}, now v{ENGINE_VERSION}): saved rate "
+                         f"{float(rec.get('rate')):.3f} mm/yr, recomputed {rate:.3f} mm/yr.")
+        else:
+            notes.append("The recomputed result is identical to the saved one.")
+    except Exception:
+        pass
+    audit_log("reproduce_run", detail=rid)
+    _msg("success", f"✅ Run ID {rid} restored in the {RUN_TAB_NAMES[kp]} tab — corrosion rate "
+                    f"{rate:.3f} mm/yr, remaining life {life_raw:.1f} yrs, risk {risk}. "
+                    f"Open that tab to see the full result.", notes)
+# ── End Run records ──
+ 
+ 
 def smart_input(label, input_type="text", key=None, default="", options=None, **kwargs):
     """
     One function for all inputs.
@@ -804,19 +975,58 @@ def get_available_wall(v):
  
     return max(0.0, current_wall - min_required_wall)
  
-# ── Overdose Penalty (Literature-Calibrated) ──
-def overdose_penalty(residual_ppm):
-    """Penalty for excessive residual inhibitor — deposits, emulsions,
-    reduced effectiveness. Literature: Gharbi et al. (2021) found deposits
-    and performance degradation at higher inhibitor doses."""
-    if residual_ppm <= 50:
-        return 1.00
-    elif residual_ppm <= 100:
-        return 1.05
-    elif residual_ppm <= 300:
-        return 1.15
+# ── Inhibitor performance model (literature-based) ──
+# Langmuir adsorption isotherm: surface coverage θ = C / (C + C50).
+# Field protection uses efficiency × availability (standard corrosion-management design):
+#       net rate = bare rate × [ A·(1 − η) + (1 − A) ]  =  bare × (1 − A·η)
+#
+# Literature field ranges (not clean-system lab peaks of 97–98%):
+#   η_max = 0.95  — well-managed continuous injection field systems
+#   C50   — type-dependent residual (ppm) for half-max coverage:
+#             Film-Forming Amine 2.5 | Imidazoline 3.5 | Quaternary Amine 4.5
+#             Phosphate Ester 5.0 | Batch 6.0 | Mixed 4.0
+#   With Film-Forming Amine defaults (before availability):
+#             ~70% at 5 ppm · ~82% at 10 ppm · ~89% at 20 ppm · ~92% at 30 · ~94% at 50
+#   A     = 0.90 design default; NORSOK M-001 hard-caps at 0.95; batch typically 0.80
+#   Above ~50 ppm residual: protection plateaus (diminishing returns). Extra chemical
+#   does NOT increase corrosion rate / reduce life — it mainly adds cost and operational risk
+#   (emulsions, foaming, deposits). Optimal continuous residual band is typically 20–50 ppm.
+# Replace η_max / C50 with supplier coupon or field residual-efficiency data when available.
+
+INHIBITOR_ETA_MAX = 0.95
+INHIBITOR_C50_PPM = 2.5          # default (Film-Forming Amine class)
+INHIBITOR_AVAIL_DEFAULT = 0.90   # design default; never above 0.95
+
+INHIBITOR_C50_BY_TYPE = {
+    "Film-Forming Amine": 2.5,
+    "Imidazoline": 3.5,
+    "Quaternary Amine": 4.5,
+    "Phosphate Ester": 5.0,
+    "Batch Inhibitor": 6.0,
+    "Mixed Film/Neutralizer": 4.0,
+}
+
+
+def inhibitor_efficiency(residual_ppm, itype=None):
+    """Langmuir η from measured residual (ppm). Type-aware C50 when known."""
+    c = max(float(residual_ppm), 0.0)
+    c50 = INHIBITOR_C50_BY_TYPE.get(itype, INHIBITOR_C50_PPM) if itype else INHIBITOR_C50_PPM
+    return INHIBITOR_ETA_MAX * c / (c + c50)
+
+
+def inhibitor_factor(residual_ppm, availability=None, itype=None):
+    """Returns (η, rate_multiplier).
+    rate_multiplier = 1 − A·η  (literature efficiency × field availability).
+    A defaults to 0.90; hard-capped at 0.95.
+    """
+    eta = inhibitor_efficiency(residual_ppm, itype=itype)
+    if availability is None:
+        A = INHIBITOR_AVAIL_DEFAULT
     else:
-        return 1.25
+        A = max(0.0, min(0.95, float(availability)))
+    return eta, 1.0 - A * eta
+
+
 def interpret_inputs(v):
     """Simple, friendly explanation of the user's inputs."""
     notes = []
@@ -837,7 +1047,7 @@ def interpret_inputs(v):
         notes.append(("✅", f"CO₂ is low ({co2:.1f}%) — corrosion risk is manageable."))
  
     if temp >= 200:
-        notes.append(("⚠️", f"Temperature is high ({temp:.0f}°F) — corrosion speeds up at high temperature."))
+        notes.append(("⚠️", f"Temperature is high ({temp:.0f}°F) — corrosion speeds up, and inhibitors usually need a higher dose at higher temperature. Confirm the dose with supplier tests at this temperature."))
     else:
         notes.append(("✅", f"Temperature is {temp:.0f}°F — normal operating range."))
  
@@ -867,7 +1077,9 @@ def interpret_inputs(v):
     else:
         notes.append(("🔴", f"Inhibitor residual is {residual:.0f} ppm — **too high**. This can cause deposits and emulsions. Reduce the dose."))
  
-    if velocity <= 3.0:
+    if velocity < 1.0:
+        notes.append(f"⚠️ Flow speed is {velocity:.1f} m/s — low; water and solids can settle and wet the pipe bottom, so no oil-wetting credit is applied. Consider raising velocity or pigging.")
+    elif velocity <= 3.0:
         notes.append(f"✅ Flow speed is {velocity:.1f} m/s — safe range.")
     elif velocity <= 6.0:
         notes.append(f"⚠️ Flow speed is {velocity:.1f} m/s — slightly high; velocity correction ×1.15 applies.")
@@ -897,7 +1109,7 @@ def evaluate_inputs(v, final_rate, remaining_life, target_life=10.0):
         else:
             inh = ("🟡", f"**Your inhibitor residual is in the optimal zone** ({residual:.0f} ppm), "
                          f"but the wall is still too thin for {target_life:.0f} years. "
-                         f"Consider wall upgrade or better CP/coating.")
+                         f"Consider a wall upgrade, higher inhibitor availability (injection reliability and monitoring), or water / flow control.")
     elif residual <= 100:
         inh = ("🟡", f"**Your inhibitor residual is above optimal** ({residual:.0f} ppm). "
                      f"You could reduce to 20-50 ppm and save money without losing protection.")
@@ -944,10 +1156,13 @@ def smart_recommendation(v, rate, life, target_life=10.0, price_per_gallon=3.0):
     yearly_savings = daily_savings * 365
  
     lines = []
-    lines.append(("🎯", f"**Recommended dose: {optimal_dose} ppm** ({optimal_qt:.2f} quarts/day at {water_bbl} bbl/d water)"))
+    optimal_ml_min = optimal_qt * 946 / 1440
+    lines.append(("🎯", f"**Recommended dose: {optimal_dose:.0f} ppm** | "
+                        f"**Daily: {optimal_qt:.2f} quarts/day** (at {water_bbl} bbl/d water) | "
+                        f"**Continuous: {optimal_ml_min:.2f} mL/min pump setting**"))
     lines.append(("📅", f"**Expected remaining life: {life:.0f} years** at this dose (target: {target_life:.0f} years)"))
     if current_residual > optimal_dose:
-        lines.append(("💰", f"**Potential savings: ${yearly_savings:,.0f}/year** by reducing from {current_residual:.0f} ppm to {optimal_dose} ppm"))
+        lines.append(("💰", f"**Potential savings: ${yearly_savings:,.0f}/year** by reducing from {current_residual:.0f} ppm to {optimal_dose:.0f} ppm"))
     if "too thin" in wall[1]:
         lines.append(("🔧", f"**Wall upgrade needed:** increase from {v['wt']:.1f} mm to {rate * target_life:.1f} mm for {target_life:.0f}-year life"))
     lines.append(overall)
@@ -1069,66 +1284,58 @@ def full_calculation(v):
     log_v = 5.8 - 1710 / T + 0.67 * np.log10(fco2)
     base_rate = 10 ** log_v
     steps["6. Base Rate (bare steel)"] = f"{base_rate:.3f} mm/yr"
-    ph_factor = 1.3 if v["ph"] < 4.5 else (0.6 if v["ph"] > 6.5 else 1.0)
+    # pH correction — de Waard-Lotz-Milliams (1991), relative to the pH of pure,
+    # CO2-saturated water at these conditions. A higher actual pH (for example
+    # bicarbonate in the water) lowers the rate, a lower pH raises it.
+    # Kept within ×0.10 … ×1.5 so the credit stays conservative.
+    ph_co2 = 3.71 + 0.00417 * (T - 273) - 0.5 * np.log10(fco2)
+    d_ph = v["ph"] - ph_co2
+    if d_ph <= 0:
+        log_fph = 0.32 * (-d_ph)
+    else:
+        log_fph = -0.13 * d_ph ** 1.6
+    ph_factor = float(min(max(10 ** log_fph, 0.10), 1.5))
     rate_ph = base_rate * ph_factor
-    steps["7. pH Correction"] = f"pH {v['ph']} → ×{ph_factor} = {rate_ph:.3f} mm/yr"
+    steps["7. pH Correction"] = (f"pH {v['ph']} vs CO₂-saturated water pH {ph_co2:.2f} "
+                                 f"→ ×{ph_factor:.2f} = {rate_ph:.3f} mm/yr")
     h2s_factor = 1.3 if v["h2s"] > 500 else 1.0
     rate_h2s = rate_ph * h2s_factor
     steps["8. H2S Sour Service"] = f"H2S {v['h2s']} ppm → ×{h2s_factor} = {rate_h2s:.3f} mm/yr"
  
-        # ── Inhibitor: Literature-Calibrated Residual-Driven Protection ──
-    # Basis: Gharbi et al. (2021) — film-forming inhibitors, 10-100 ppm typical;
-    # Nouryon Armohib — 97.8-98.4% inhibition at 10-20 ppm active CI.
-    residual_ppm = v.get("residual_ppm", 0.0)
- 
+    # ── Inhibitor: Langmuir η × field availability (literature) ──
+    # η = η_max·C/(C+C50);  rate_mult = 1 − A·η  (A ≤ 0.95)
+    residual_ppm = float(v.get("residual_ppm", 0.0))
+    avail_frac = float(v.get("avail", INHIBITOR_AVAIL_DEFAULT * 100.0)) / 100.0
+    avail_frac = max(0.0, min(0.95, avail_frac))
+    itype_now = v.get("itype")
+
     if residual_ppm > 0:
         effective_ppm = residual_ppm
-    elif v["dose"] > 0:
-        effective_ppm = v["dose"]
+    elif float(v.get("dose", 0.0)) > 0:
+        effective_ppm = float(v["dose"])
     else:
         effective_ppm = 0.0
- 
-    # Literature-calibrated efficiency curve:
-    # 0-10 ppm: partial film (50-80%)
-    # 10-20 ppm: strong film (80-95%, Nouryon: 97.8-98.4%)
-    # 20-50 ppm: optimal plateau (95%)
-    # 50-100 ppm: plateau, no added benefit
-    # >100 ppm: overdose — efficiency degrades (deposits/emulsions)
-    if effective_ppm < 10:
-        inh_eff = 0.50 + (effective_ppm / 10) * 0.30
-    elif effective_ppm < 20:
-        inh_eff = 0.80 + ((effective_ppm - 10) / 10) * 0.15
-    elif effective_ppm <= 100:
-        inh_eff = 0.95
-    else:
-        inh_eff = max(0.85, 0.95 - ((effective_ppm - 100) / 200) * 0.10)
- 
-    if 0 < residual_ppm < 10:
-        inh_eff *= 0.5
- 
-    rate_inh = rate_h2s * (1 - inh_eff)
-    steps["9. Inhibitor (Literature-Calibrated Residual Protection)"] = (
-        f"Dose {v['dose']:.0f} ppm | Residual {residual_ppm:.0f} ppm "
-        f"({v.get('residual_qt', 0):.1f} qt) → effective {effective_ppm:.0f} ppm "
-        f"→ {inh_eff*100:.1f}% reduction → {rate_inh:.3f} mm/yr")
- 
-        # ── Overdose Penalty (Literature-Based) ──
-    od_pen = overdose_penalty(residual_ppm)
-    rate_inh = rate_inh * od_pen
-    steps["9b. Overdose Penalty"] = (
-        f"Residual {residual_ppm:.0f} ppm → ×{od_pen:.2f} = {rate_inh:.3f} mm/yr")
-    cm = COATING_FACTOR[v["coating_condition"]]
-    rate_coat = rate_inh * cm
-    steps["10. Coating Protection"] = f"{v['coating_condition']} → ×{cm} = {rate_coat:.3f} mm/yr"
-    cpm = 0.5 if v["cp_on"] == "Yes" else 1.0
-    rate_cp = rate_coat * cpm
- 
-    cm = COATING_FACTOR[v["coating_condition"]]
-    rate_coat = rate_inh * cm
-    steps["10. Coating Protection"] = f"{v['coating_condition']} → ×{cm} = {rate_coat:.3f} mm/yr"
-    cpm = 0.5 if v["cp_on"] == "Yes" else 1.0
-    rate_cp = rate_coat * cpm
-    steps["11. Cathodic Protection"] = f"CP {v['cp_on']} → ×{cpm} = {rate_cp:.3f} mm/yr"
+
+    inh_eff, inh_factor = inhibitor_factor(effective_ppm, availability=avail_frac, itype=itype_now)
+    rate_inh = rate_h2s * inh_factor
+
+    steps["9. Inhibitor protection (Langmuir × availability)"] = (
+        f"Dose {float(v.get('dose', 0.0)):.1f} ppm | "
+        f"Measured residual {residual_ppm:.1f} ppm | "
+        f"Protection basis {effective_ppm:.1f} ppm | "
+        f"η {inh_eff*100:.1f}% × A {avail_frac*100:.0f}% → "
+        f"net reduction {avail_frac * inh_eff * 100:.1f}% | "
+        f"Rate multiplier {inh_factor:.3f} | "
+        f"Rate {rate_inh:.3f} mm/yr"
+    )
+
+    steps["10. Coating (external)"] = (
+        f"{v['coating_condition']} — external surface only, not credited against "
+        f"internal corrosion → ×1.00 = {rate_inh:.3f} mm/yr")
+    steps["11. Cathodic Protection (external)"] = (
+        f"CP {v['cp_on']} — external surface only, not credited against "
+        f"internal corrosion → ×1.00 = {rate_inh:.3f} mm/yr")
+    rate_cp = rate_inh
     fm = FLUID_FACTOR[v["fluid"]]
     rate_fluid = rate_cp * fm
     steps["12. Fluid Type"] = f"{v['fluid']} → ×{fm} = {rate_fluid:.3f} mm/yr"
@@ -1136,12 +1343,23 @@ def full_calculation(v):
     final_rate = max(0.01, rate_fluid * mf)
     steps["13. Material Grade"] = f"{v.get('material','API 5L X52')} → ×{mf} = {final_rate:.3f} mm/yr"
     water_cut = v.get("water_cut", 50)
-    wc_factor = 0.3 if water_cut < 20 else (0.7 if water_cut < 40 else 1.00)
-    final_rate = max(0.01, final_rate * wc_factor)
-    steps["14. Water Cut Correction"] = f"{water_cut}% water → ×{wc_factor:.2f} = {final_rate:.3f} mm/yr"
     velocity = v.get("velocity", 2.0)
-    vel_factor = 0.9 if velocity < 1.0 else (1.00 if velocity <= 3.0 else
-                 (1.15 if velocity <= 6.0 else 1.30))
+    # Low water cut only lowers corrosion if the water stays entrained in the oil
+    # (oil-wet steel). That needs oil-bearing flow above a critical velocity of
+    # about 1 m/s; below it water settles and wets the pipe bottom.
+    oil_bearing = v["fluid"] in ("🛢️ Crude Oil", "🫧 Multiphase (Oil+Gas+Water)")
+    wc_raw = 0.3 if water_cut < 20 else (0.7 if water_cut < 40 else 1.00)
+    wc_note = ""
+    if oil_bearing and velocity >= 1.0:
+        wc_factor = wc_raw
+    else:
+        wc_factor = 1.00
+        if wc_raw < 1.0:
+            wc_note = (" (no oil-wetting credit: velocity below ~1 m/s, water can settle and wet the steel)"
+                       if oil_bearing else " (no oil-wetting credit: not an oil-continuous line)")
+    final_rate = max(0.01, final_rate * wc_factor)
+    steps["14. Water Cut Correction"] = f"{water_cut}% water → ×{wc_factor:.2f}{wc_note} = {final_rate:.3f} mm/yr"
+    vel_factor = 1.00 if velocity <= 3.0 else (1.15 if velocity <= 6.0 else 1.30)
     final_rate = max(0.01, final_rate * vel_factor)
     steps["15. Velocity Correction"] = f"{velocity} m/s → ×{vel_factor:.2f} = {final_rate:.3f} mm/yr"
     chlorides = v.get("chlorides", 10000)
@@ -1151,7 +1369,10 @@ def full_calculation(v):
     steps["16. Chloride Correction"] = f"{chlorides:,} mg/L → ×{cl_factor:.2f} = {final_rate:.3f} mm/yr"
  
     # ── CALIBRATED FeCO3: protected wells → ~10 yr life with variance ──
-    if v["temp"] > 150:
+    # Protective scale only forms above the de Waard-Lotz scale temperature, which falls as
+    # CO2 fugacity rises:  Tscale = 2400 / (6.7 + 0.6·log10 fCO2)  [K]
+    t_scale_f = (2400.0 / (6.7 + 0.6 * np.log10(fco2)) - 273.15) * 9 / 5 + 32
+    if v["temp"] > t_scale_f:
         # Base credit varies slightly with pH and temperature (natural variance)
         if v["ph"] >= 6.0:
             base_scale = 0.74
@@ -1161,7 +1382,7 @@ def full_calculation(v):
             scale_factor = 0.94
             final_rate = max(0.01, final_rate * scale_factor)
             steps["17. FeCO3 Scale Credit"] = (
-                f"Temp {v['temp']}°F + pH {v['ph']} → ×{scale_factor:.2f} "
+                f"Temp {v['temp']}°F above scale temperature {t_scale_f:.0f}°F + pH {v['ph']} → ×{scale_factor:.2f} "
                 f"= {final_rate:.3f} mm/yr")
             # skip variance block below for acidic case
             base_scale = None
@@ -1171,22 +1392,11 @@ def full_calculation(v):
             scale_factor = max(0.70, min(0.78, scale_factor))
             final_rate = max(0.01, final_rate * scale_factor)
             steps["17. FeCO3 Scale Credit"] = (
-                f"Temp {v['temp']}°F + pH {v['ph']} → ×{scale_factor:.3f} "
+                f"Temp {v['temp']}°F above scale temperature {t_scale_f:.0f}°F + pH {v['ph']} → ×{scale_factor:.3f} "
                 f"= {final_rate:.3f} mm/yr")
  
-    # ── Residual Film Synergy (field-calibrated) ──
-    if residual_ppm >= 20:
-        synergy_factor = 0.70
-    elif residual_ppm >= 10:
-        synergy_factor = 0.85
-    else:
-        synergy_factor = 1.00
- 
-    if synergy_factor < 1.0:
-        final_rate = max(0.01, final_rate * synergy_factor)
-        steps["17b. Residual Film Synergy"] = (
-            f"Residual {residual_ppm:.0f} ppm + FeCO3 scale → "
-            f"×{synergy_factor:.2f} = {final_rate:.3f} mm/yr")
+    # (Residual-film synergy multiplier removed: the inhibitor efficiency above already
+    #  describes the film, so an extra credit on top double-counted the protection.)
  
         # ── Field Calibration Factor ──
     # Calibrated against measured field corrosion-rate data.
@@ -1235,16 +1445,23 @@ def full_calculation(v):
 def ai_explanation(v, rate, life_raw, risk):
     coat_pct = {"Excellent": "70%", "Good": "50%", "Fair": "20%", "Poor": "0%"}
     mf = MATERIAL_FACTOR.get(v.get("material", "API 5L X52"), 1.0)
-    residual_ppm = v.get("residual_ppm", 0.0)
+    residual_ppm = float(v.get("residual_ppm", 0.0))
+    avail_frac = float(v.get("avail", INHIBITOR_AVAIL_DEFAULT * 100.0)) / 100.0
+    avail_frac = max(0.0, min(0.95, avail_frac))
     lines = []
     lines.append(f"**Why the corrosion rate is {rate:.3f} mm/yr:**")
     lines.append(f"- CO₂ partial pressure of {v['co2']}% at {v['pressure']} psi drives the base rate.")
-    if v["dose"] <= 0 and residual_ppm <= 0:
+    if float(v.get("dose", 0)) <= 0 and residual_ppm <= 0:
         lines.append("- **NO inhibitor protection** — full bare-steel rate applies.")
     else:
-        lines.append(f"- Residual inhibitor: {residual_ppm:.0f} ppm ({v.get('residual_qt', 0):.1f} qt).")
-    lines.append(f"- {v['coating_condition']} coating cuts rate by {coat_pct[v['coating_condition']]}.")
-    lines.append(f"- CP ({v['cp_on']}): {'additional 50% reduction' if v['cp_on']=='Yes' else 'no reduction'}.")
+        _eff_ppm = residual_ppm if residual_ppm > 0 else float(v.get("dose", 0))
+        _eta, _fac = inhibitor_factor(_eff_ppm, availability=avail_frac, itype=v.get("itype"))
+        lines.append(
+            f"- Residual inhibitor: {residual_ppm:.0f} ppm ({v.get('residual_qt', 0):.1f} qt) → "
+            f"about {_eta*100:.0f}% efficiency, {avail_frac*100:.0f}% availability, "
+            f"{(1 - _fac)*100:.0f}% net rate reduction (literature Langmuir × A)."
+        )
+    lines.append("- Coating and cathodic protection act on the outside of the pipe; they are not credited against internal corrosion.")
     lines.append(f"- {v['fluid']} service factor applied.")
     lines.append(f"- {v.get('material','API 5L X52')} material factor ×{mf}.")
     lines.append("")
@@ -1287,57 +1504,59 @@ def sensitivity_analysis(v, rate):
                      "Impact": f"{abs(r_hi - r_lo) / rate * 100:.0f}%"})
     return pd.DataFrame(rows)
  
-def find_optimal_dose(v, target_rate, dosing_eff=0.9611):
-    """Literature-calibrated, residual-aware optimizer.
-    Finds LOWEST realistic dose (5-50 ppm) achieving target life.
-    If residual >= 20 ppm, protection is already at the 95% cap —
-    returns current state instead of recommending more chemical.
-    Returns: (recommended_dose, achieved_rate, status)
-    status: 'optimal', 'at_target', 'cannot_reach',
-            'overdose', 'severe_overdose'
+def find_optimal_dose(v, target_rate):
     """
-    residual_ppm = v.get("residual_ppm", 0.0)
-    doses = [5, 10, 15, 20, 25, 30, 40, 50]
-    water_bbl = v.get("dose_water_bbl", 100)
- 
-    # Severe overdose (>300 ppm residual)
-    if residual_ppm > 300:
-        r, _, _, _, _, _ = full_calculation(v)
-        return 50, r, "severe_overdose"
- 
-    # Overdose (101-300 ppm residual)
-    if residual_ppm > 100:
-        r, _, _, _, _, _ = full_calculation(v)
-        return 50, r, "overdose"
- 
-    # Already in optimal protection zone (20-100 ppm residual)
-    if residual_ppm >= 20:
-        r, _, _, _, _, _ = full_calculation(v)
+    Find the lowest continuous daily residual (1 ppm steps) that meets the
+    target corrosion rate, using the literature Langmuir residual model.
+
+    Always searches for the minimum workable continuous dose. When a measured
+    residual is present:
+      - meets target and residual is near the minimum → "at_target"
+      - meets target but residual is high → "overdose" / "severe_overdose"
+        (returns the lower recommended continuous dose for savings)
+      - does not meet target → "review_monitoring"
+
+    Screening assumes predicted residual equals injected dose; confirm with
+    field residual sampling. Optimal continuous residual band is typically 20–50 ppm;
+    above that protection plateaus (literature CMC / Langmuir).
+    """
+    residual_ppm = float(v.get("residual_ppm", 0.0))
+    water_bbl = float(v.get("dose_water_bbl", v.get("dosewaterbbl", 0.0)) or 0.0)
+
+    def _rate_at(ppm):
+        test_v = dict(v)
+        test_v["dose"] = float(ppm)
+        test_v["residual_ppm"] = float(ppm)
+        test_v["residual_qt"] = ppm_to_qt_day(ppm, water_bbl)
+        r, *_ = full_calculation(test_v)
+        return r
+
+    min_dose = None
+    min_rate = None
+    for dose in range(5, 101):
+        r = _rate_at(dose)
         if r <= target_rate * 1.005:
-            return residual_ppm, r, "at_target"
-        return residual_ppm, r, "cannot_reach"
- 
-    # Low/no residual — search realistic doses
-    for d in doses:
-        residual_qt = (d * water_bbl * 159 / 0.946e6
-                       if water_bbl > 0 else 0.0)
-        vd = {**v, "dose": d, "residual_ppm": d,
-              "residual_qt": residual_qt}
-        r, _, _, _, _, _ = full_calculation(vd)
-        if r <= target_rate * 1.005:
-            return d, r, "optimal"
- 
-    # No realistic dose reaches target — return best option
-    best_d, best_r = 50, None
-    for d in doses:
-        residual_qt = (d * water_bbl * 159 / 0.946e6
-                       if water_bbl > 0 else 0.0)
-        vd = {**v, "dose": d, "residual_ppm": d,
-              "residual_qt": residual_qt}
-        r, _, _, _, _, _ = full_calculation(vd)
-        if best_r is None or r < best_r:
-            best_d, best_r = d, r
-    return best_d, best_r, "cannot_reach"
+            min_dose, min_rate = float(dose), r
+            break
+        min_rate = r
+    if min_dose is None:
+        min_dose, min_rate = 100.0, _rate_at(100)
+
+    if residual_ppm > 0:
+        current_rate, *_ = full_calculation(v)
+        if current_rate <= target_rate * 1.005:
+            if residual_ppm > 100:
+                return min_dose, min_rate, "severe_overdose"
+            if residual_ppm > max(min_dose * 1.5, min_dose + 15):
+                return min_dose, min_rate, "overdose"
+            return residual_ppm, current_rate, "at_target"
+        return residual_ppm, current_rate, "review_monitoring"
+
+    if min_dose < 100 or min_rate <= target_rate * 1.005:
+        return min_dose, min_rate, "optimal"
+    return 100.0, min_rate, "cannot_reach"
+
+
 def make_redose_table(optimal_dose, decay, min_res, water_bbl_d, corrosion_rate):
     water_L_day = water_bbl_d * 159
     qt_per_ppm = water_L_day / 1e6 / 0.946 if water_L_day > 0 else 0.0
@@ -1520,27 +1739,27 @@ def make_word_report(proj_df, wt, rate, life_raw, v, steps, redose_df,
     doc.add_heading("3. Dose Optimizer — Daily & Continuous", level=1)
     residual_ppm = v.get("residual_ppm", 0)
     if residual_ppm > 300:
-        doc.add_paragraph(f"🚨 SEVERE OVERDOSE — Residual: {residual_ppm:.0f} ppm (>300 ppm). Overdose penalty ×1.25 active — corrosion is worse, not better.")
-        doc.add_paragraph("Action: Cut dose immediately to ~50 ppm residual.")
+        doc.add_paragraph(f"🚨 VERY HIGH RESIDUAL — {residual_ppm:.0f} ppm (>300 ppm). Far above the useful range: no added protection, high cost, and a risk of emulsions, foaming and deposits.")
+        doc.add_paragraph("Action: reduce toward 20-50 ppm residual.")
     elif residual_ppm > 100:
-        doc.add_paragraph(f"⚠️ OVERDOSE — Residual: {residual_ppm:.0f} ppm (>100 ppm). Overdose penalty ×1.15 active.")
+        doc.add_paragraph(f"⚠️ HIGH RESIDUAL — {residual_ppm:.0f} ppm (>100 ppm). Little added protection; extra cost and a risk of emulsions and foaming.")
     elif residual_ppm > 40:
-        doc.add_paragraph(f"⚠️ Slight Overdose — Residual: {residual_ppm:.0f} ppm (>40 ppm). Overdose penalty ×1.05 active.")
+        doc.add_paragraph(f"ℹ️ Residual {residual_ppm:.0f} ppm is above the usual 20-50 ppm range — protection levels off, so extra chemical adds little.")
     else:
-        doc.add_paragraph(f"✅ OPTIMAL RESIDUAL: {residual_ppm:.0f} ppm — Literature-calibrated protection zone (20-50 ppm = 95%+ inhibition efficiency).")
+        doc.add_paragraph(f"✅ OPTIMAL RESIDUAL: {residual_ppm:.0f} ppm — Literature-calibrated protection zone (20-50 ppm ≈ 86-91% inhibition efficiency).")
     doc.add_paragraph(f"Daily basis: {v.get('daily_qt', 0):.2f} quarts/day | Predicted rate: {rate:.3f} mm/yr | Estimated life: {life_raw:.1f} yr")
  
-    doc.add_heading("3b. Why the Penalty Applies", level=2)
+    doc.add_heading("3b. Residual vs Protection", level=2)
     penalty_table = doc.add_table(rows=1, cols=2)
     penalty_table.style = "Light Grid Accent 1"
     penalty_table.rows[0].cells[0].text = "Residual"
-    penalty_table.rows[0].cells[1].text = "Penalty"
-    for res_range, pen in [("0–40 ppm", "×1.00"), ("41–100 ppm", "×1.05"),
-                            ("101–300 ppm", "×1.15"), (">300 ppm", "×1.25")]:
+    penalty_table.rows[0].cells[1].text = "Film efficiency (before availability)"
+    for c_ppm in (5, 10, 20, 30, 50, 100):
         cells = penalty_table.add_row().cells
-        cells[0].text = res_range
-        cells[1].text = pen
-    doc.add_paragraph("Beyond ~40 ppm, more inhibitor gives no benefit and can disrupt the protective film.")
+        cells[0].text = f"{c_ppm} ppm"
+        cells[1].text = f"{inhibitor_efficiency(c_ppm) * 100:.0f}%"
+    doc.add_paragraph("Protection follows a Langmuir curve and levels off. Above the critical micelle "
+                      "concentration extra inhibitor gives no more protection and can cause emulsions or foaming.")
  
     # ── 4. What Do My Inputs Mean? ──
     doc.add_heading("4. What Do My Inputs Mean?", level=1)
@@ -1801,8 +2020,9 @@ elif page == "🔮 Prediction":
         st.info("🔬 **Transparent Physics-Based Engineering** — every calculation step is shown.")
         st.warning("📍 **Scope: Specific Well / Plant Only** — each tab is a separate line calculation.")
         st.info("💊 **Residual-Driven Protection:** the Residual Inhibitor in the system protects "
-                "the pipe. With 20+ ppm residual, expect 10-12+ years remaining life "
-                "(field-calibrated, 96.11% average dosing efficiency).")
+                "the pipe. Efficiency follows a Langmuir-type curve — it rises quickly up to about "
+                "20-30 ppm and levels off above 50 ppm — and is weighted by inhibitor availability "
+                "(default 90%, adjustable, never above 95%).")
  
         well_records = []
         with st.expander("📂 Load Well Data from CSV / Excel File (optional)", expanded=False):
@@ -1828,6 +2048,34 @@ elif page == "🔮 Prediction":
                                    "“Well / Stream Name” and that the rows below it are filled.")
                 except Exception as e:
                     st.error(f"❌ Could not read the file: {e}")
+ 
+        with st.expander("🔁 Reproduce a Saved Result by Run ID", expanded=False):
+            st.caption("Every result you save with 💾 Save Results to Database keeps all its inputs under a "
+                       "Run ID. Paste an ID to restore those inputs and the same result. "
+                       "🔒 Only your own saved results can be reproduced.")
+            rp1, rp2 = st.columns([3, 1])
+            rp1.text_input("Run ID", key="repro_rid", max_chars=40, placeholder="e.g. E3E9932145")
+            rp2.write("")
+            rp2.button("🔁 Reproduce", key="repro_btn", use_container_width=True,
+                       on_click=restore_run_by_id)
+            repro_msg = st.session_state.pop("repro_msg", None)
+            if repro_msg:
+                getattr(st, repro_msg[0])(repro_msg[1])
+                for n in repro_msg[2]:
+                    st.info(n)
+            my_runs = read_run_records(50)
+            if my_runs:
+                st.markdown("**My saved Run IDs** (latest 50)")
+                st.dataframe(
+                    pd.DataFrame([{"Run ID": r.get("run_id", ""), "Well": r.get("well", ""),
+                                   "Line": RUN_TAB_NAMES.get(r.get("line"), r.get("line", "")),
+                                   "Saved At": r.get("saved_at", ""),
+                                   "Rate (mm/yr)": round(float(r.get("rate", 0)), 3),
+                                   "Risk": r.get("risk", ""), "Engine": r.get("engine", "")}
+                                  for r in reversed(my_runs)]),
+                    use_container_width=True, hide_index=True)
+            else:
+                st.caption("No saved Run IDs yet — save a calculation first.")
  
         tab_oil, tab_water, tab_gas, tab_multi = st.tabs(
             ["🛢️ Oil Line", "💧 Water Line", "⛽ Natural Gas Line", "🫧 Multiphase Line"])
@@ -2125,7 +2373,18 @@ elif page == "🔮 Prediction":
                         INHIBITOR_TYPES,
                         key=f"{key_prefix}_itype"
                     )
- 
+
+                    avail = st.number_input(
+                        "Inhibitor availability (% of time correctly dosed)",
+                        min_value=0.0,
+                        max_value=95.0,
+                        value=90.0,
+                        step=1.0,
+                        key=f"{key_prefix}_avail",
+                        help="Design practice ~90%. NORSOK M-001 does not allow >95%. "
+                             "Batch treatment typically 80%."
+                    )
+
                     water_for_dose = water_bbl
  
                     st.markdown("**💊 Inhibitor Dose — enter daily amount (quarts/day)**")
@@ -2191,8 +2450,7 @@ elif page == "🔮 Prediction":
  
                     st.caption(
                         f"💡 {residual_qt:.2f} qt/day ÷ {water_for_dose:.0f} bbl/d water "
-                        f"= {residual_ppm:.0f} ppm residual. "
-                        f"20+ ppm residual → 10-12+ yr life."
+                        f"= {residual_ppm:.0f} ppm residual."
                     )
  
                 if st.button(
@@ -2228,7 +2486,8 @@ elif page == "🔮 Prediction":
                         oil_rate=oil_bbl,
                         water_rate=water_bbl,
                         gas_rate=gas_mmscfd,
-                        gas_sg=gas_sg
+                        gas_sg=gas_sg,
+                        avail=avail,
                     )
  
                     rate, life, life_raw, risk, emoji, steps = full_calculation(v)
@@ -2391,26 +2650,28 @@ elif page == "🔮 Prediction":
  
                         with col_alert:
                             st.error(
-                                f"🚨 **SEVERE OVERDOSE** — Residual: "
+                                f"🚨 **VERY HIGH RESIDUAL** — Residual: "
                                 f"{v.get('residual_ppm', 0):.0f} ppm (>300 ppm). "
-                                f"Overdose penalty ×1.25 active — corrosion is worse, not better.\n\n"
-                                f"**Action:** Cut dose immediately to ~50 ppm residual. "
+                                f"Far above the useful range: no added protection, high cost and a risk of "
+                                f"emulsions, foaming and deposits.\n\n"
+                                f"**Action:** Reduce toward 20-50 ppm residual. "
                                 f"Current rate: {opt_rate:.3f} mm/yr."
                             )
  
                         with col_table:
                             with st.container(border=True):
-                                st.markdown("""
-**⚠️ Why the penalty applies**
+                                st.markdown(f"""
+**ℹ️ Why more is not better**
  
-| Residual | Penalty |
+| Residual | Film efficiency |
 |---|---|
-| 0–40 ppm | ×1.00 |
-| 41–100 ppm | ×1.05 |
-| 101–300 ppm | ×1.15 |
-| >300 ppm | ×1.25 |
+| 5 ppm | {inhibitor_efficiency(5) * 100:.0f}% |
+| 10 ppm | {inhibitor_efficiency(10) * 100:.0f}% |
+| 20 ppm | {inhibitor_efficiency(20) * 100:.0f}% |
+| 50 ppm | {inhibitor_efficiency(50) * 100:.0f}% |
+| 100 ppm | {inhibitor_efficiency(100) * 100:.0f}% |
  
-Beyond ~40 ppm, more inhibitor gives no benefit and can disrupt the protective film.
+Protection levels off. Extra inhibitor adds cost and can cause emulsions or foaming.
 """)
  
                     elif opt_status == "overdose":
@@ -2433,35 +2694,32 @@ Beyond ~40 ppm, more inhibitor gives no benefit and can disrupt the protective f
                                 f"{v.get('residual_ppm', 0):.0f} ppm is above optimal. "
                                 f"Reducing to 50 ppm residual still meets your target "
                                 f"({r_check:.3f} mm/yr ≤ {target_rate:.3f} mm/yr).\n\n"
-                                f"**Action:** Reduce daily dose to "
-                                f"{50 * water_bbl_opt * 0.00035:.2f} quarts/day "
-                                f"to save chemical without losing protection."
+                                f"**Action:** Reduce the daily dose to the amount shown in "
+                                f"🎯 Smart Recommendation below, to save chemical without losing protection."
                             )
                         else:
                             st.warning(
                                 f"⚠️ **OVERDOSE** — Residual: "
                                 f"{v.get('residual_ppm', 0):.0f} ppm (101-300 ppm). "
-                                f"Overdose penalty ×1.15 active, but even at 50 ppm "
+                                f"but even at 50 ppm "
                                 f"the target cannot be met with inhibitor alone "
                                 f"({r_check:.3f} mm/yr vs {target_rate:.3f} mm/yr).\n\n"
                                 f"**Action:** Reduce dose to 50 ppm AND consider "
-                                f"wall upgrade, CP improvement, or coating repair."
+                                f"wall upgrade, higher inhibitor availability, or water / flow control."
                             )
  
                     elif opt_status == "at_target":
                         st.success(
                             f"✅ **OPTIMAL RESIDUAL: {opt_dose:.0f} ppm** — Literature-calibrated "
-                            f"protection zone (20-50 ppm = 95%+ inhibition efficiency).\n\n"
+                            f"protection zone (20-50 ppm ≈ 86-91% inhibition efficiency).\n\n"
                             f"Current rate: {opt_rate:.3f} mm/yr | Target: {target_rate:.3f} mm/yr | "
                             f"Life target achieved. Maintain current dosing."
                         )
  
                     elif opt_status == "optimal":
                         st.success(
-                            f"✅ **OPTIMIZED DOSE: {opt_dose:.0f} ppm** | "
-                            f"Daily: {opt_qt_day:.2f} quarts/day | "
-                            f"Continuous: {opt_ml_min:.2f} mL/min pump setting | "
-                            f"Achieved rate: {opt_rate:.3f} mm/yr"
+                            f"✅ **Dose can be optimized** — see 🎯 Smart Recommendation below for the "
+                            f"recommended dose. | Achieved rate: {opt_rate:.3f} mm/yr"
                         )
  
                     else:
@@ -2469,12 +2727,11 @@ Beyond ~40 ppm, more inhibitor gives no benefit and can disrupt the protective f
                             f"❌ Inhibitor alone cannot reach target. "
                             f"Best realistic dose: {opt_dose:.0f} ppm gives "
                             f"{opt_rate:.3f} mm/yr (target: {target_rate:.3f} mm/yr).\n\n"
-                            f"**Action:** Wall upgrade, CP improvement, or coating repair needed."
+                            f"**Action:** Wall upgrade, higher inhibitor availability (injection reliability and monitoring), "
+                            f"water / flow control, or a material upgrade is needed."
                         )
  
                     st.info(
-                        f"**Daily basis:** {opt_qt_day:.2f} quarts/day | "
-                        f"**Continuous form:** {opt_ml_min:.2f} mL/min | "
                         f"Predicted rate: {opt_rate:.3f} mm/yr | "
                         f"Estimated life: {est_life:.1f} yr"
                     )
@@ -2691,7 +2948,7 @@ Beyond ~40 ppm, more inhibitor gives no benefit and can disrupt the protective f
  
                     extras = {"run_id": run_id(v)}
                     st.markdown("---")
-                    st.subheader("🧠 Advanced Analytics — Confidence, Cross-Check & Field Data")
+                    st.subheader("🧠 Advanced Analytics — Confidence & Field Data")
                     st.caption(f"Engine v{ENGINE_VERSION} | Run ID: **{extras['run_id']}** | "
                                f"{datetime.now().strftime('%Y-%m-%d %H:%M')} — quote the Run ID to reproduce this result.")
  
@@ -2700,18 +2957,29 @@ Beyond ~40 ppm, more inhibitor gives no benefit and can disrupt the protective f
                     conf = confidence_range(rate, get_available_wall(v), target_life)
                     extras["conf"] = conf
  
-                    def _fmt_life(x):
-                        return f"≥ {DESIGN_LIFE}" if x > DESIGN_LIFE else f"{x:.1f}"
+                    def _life_range_text(worst, best):
+                        if worst >= DESIGN_LIFE:
+                            return f"≥ {DESIGN_LIFE} yrs"
+                        if best > DESIGN_LIFE:
+                            return f"{worst:.1f} – {DESIGN_LIFE}+ yrs"
+                        return f"{worst:.1f} – {best:.1f} yrs"
+ 
+                    def _pct_text(p):
+                        if p >= 0.995:
+                            return "> 99%"
+                        if p < 0.005:
+                            return "< 1%"
+                        return f"{p * 100:.0f}%"
  
                     cf1, cf2, cf3 = st.columns(3)
                     cf1.metric("Corrosion rate — likely range",
                                f"{conf['rate_lo']:.2f} – {conf['rate_hi']:.2f} mm/yr")
                     cf2.metric("Remaining life — likely range",
-                               f"{_fmt_life(conf['life_worst'])} – {_fmt_life(conf['life_best'])} yrs")
+                               _life_range_text(conf['life_worst'], conf['life_best']))
                     cf3.metric(f"Chance of reaching {target_life:.0f}-yr target",
-                               f"{conf['p_meet'] * 100:.0f}%")
+                               _pct_text(conf['p_meet']))
                     if conf["p_meet"] >= 0.90:
-                        st.success(f"✅ High confidence: about {conf['p_meet'] * 100:.0f}% chance the line "
+                        st.success(f"✅ High confidence: {_pct_text(conf['p_meet'])} chance the line "
                                    f"reaches the {target_life:.0f}-year target.")
                     elif conf["p_meet"] >= 0.50:
                         st.warning(f"⚠️ Moderate confidence: about {conf['p_meet'] * 100:.0f}% chance the line "
@@ -2868,18 +3136,27 @@ Beyond ~40 ppm, more inhibitor gives no benefit and can disrupt the protective f
  
                     # 4) Basis & validation status
                     with st.expander("📚 Model basis, assumptions & validation status", expanded=False):
-                        st.markdown(f"""
-                    **Engine version:** {ENGINE_VERSION} | **Run ID:** {extras['run_id']}
- 
-                    - **Base model:** de Waard-Milliams (1991) CO₂ correlation with fugacity correction, then pH, H₂S, inhibitor,
-                      coating, CP, fluid, material, water-cut, velocity and chloride factors.
-                                        - **Calibrated items:** FeCO₃ scale credit, residual-film synergy and the multiphase field factor are
-                      engineering calibrations, not first-principles physics.
-                    - **Validation status:** not yet validated against measured field data for this line. Enter two UT readings
-                      above to compare the model with reality.
-                    - **Defect assessment:** modified B31G (0.85dL) — corrosion metal loss in carbon / low-alloy pipe only.
-                    - **Use:** engineering decision-support. It does not replace a qualified corrosion engineer.
-                    """)
+                        st.markdown("\n".join([
+                            f"**Engine version:** {ENGINE_VERSION} | **Run ID:** {extras['run_id']}",
+                            "",
+                            "- **Base model:** de Waard-Milliams (1991) CO₂ correlation with fugacity correction, "
+                            "then the de Waard-Lotz-Milliams pH correction (limited to ×0.10–×1.5), H₂S, inhibitor, "
+                            "fluid, material, water-cut, velocity and chloride factors, and a mild FeCO₃ scale credit "
+                            "above the de Waard-Lotz scale temperature.",
+                            "- **Inhibitor:** Langmuir adsorption efficiency (η = 0.95 · C ÷ (C + 2 ppm)) weighted by "
+                            "field availability (default 90%, batch 80%, user-adjustable, never above 95%). Protection rises smoothly with residual "
+                            "and levels off — no jumps at fixed ppm values. Defaults are literature-informed; "
+                            "replace them with your supplier or field data.",
+                            "- **Coating and cathodic protection:** act on the outside of the pipe, so they are not "
+                            "credited against internal corrosion.",
+                            "- **Calibrated items:** the FeCO₃ scale credit (above 150°F) and the multiphase field "
+                            "factor are engineering calibrations, not first-principles physics.",
+                            "- **Validation status:** not yet validated against measured field data for this line. "
+                            "Enter two UT readings above to compare the model with reality.",
+                            "- **Defect assessment:** modified B31G (0.85dL) — corrosion metal loss in carbon / "
+                            "low-alloy pipe only.",
+                            "- **Use:** engineering decision-support. It does not replace a qualified corrosion engineer.",
+                        ]))
  
  
                     sensdf = sensitivity_analysis(v, rate)
@@ -2910,6 +3187,7 @@ Beyond ~40 ppm, more inhibitor gives no benefit and can disrupt the protective f
                     ):
                         saved_file = save_result_csv(v, rate, life_raw, risk)
                         st.success(f"✅ Saved to {saved_file}")
+                        st.info(f"🔑 Run ID: **{run_id(v)}** — keep it to reproduce this exact result later.")
                    
         render_line_tab(tab_oil, "Oil Line", LINE_DEFAULTS["oil"], "oil")
         render_line_tab(tab_water, "Water Line", LINE_DEFAULTS["water"], "water")    
@@ -3294,7 +3572,14 @@ elif page == "🛡️ Audit Log":
 elif page == "ℹ️ About":
     render_header()
     st.markdown("""
-**Corzynth v10.15 — Transparent Physics-Based Engineering**
+**Corzynth v11.2 — Transparent Physics-Based Engineering**
+ 
+**Model basis (v11.2):**
+- Base rate: de Waard-Milliams (1991) CO₂ correlation, then the de Waard-Lotz-Milliams pH correction (relative to the pH of CO₂-saturated water), H₂S, fluid, material, chloride and a mild FeCO₃ scale credit above the de Waard-Lotz scale temperature.
+- Inhibitor: Langmuir efficiency vs residual ppm × inhibitor availability (design default 90%, never above 95%).
+- Coating and cathodic protection act on the outside of the pipe, so they are not credited against internal corrosion.
+- The low water-cut (oil-wetting) credit applies only to oil-bearing lines at or above about 1 m/s.
+- More than about 50 ppm adds little protection and risks emulsions and foaming; no rate penalty is applied.
  
 **Calibrated in v10.11:**
 - ✅ **FeCO3 credit calibrated** — protected wells at high temp give ~10 yr life

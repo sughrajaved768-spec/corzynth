@@ -3,3 +3,8 @@ corzynth_results.csv
 __pycache__/
 fix.py
 corzynth_results*.csv
+corzynth_audit_log.csv
+corzynth_runs_*.jsonl
+apply_corzynth_patch.py
+fix_patch.py
+fix_lines.py
