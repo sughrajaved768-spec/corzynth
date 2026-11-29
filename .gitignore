@@ -8,3 +8,11 @@ corzynth_runs_*.jsonl
 apply_corzynth_patch.py
 fix_patch.py
 fix_lines.py
+corzynth_audit_log.csv
+corzynth_runs_*.jsonl
+corzynth_results*.csv
+savedinputs.json
+.streamlit/secrets.toml
+corrosion_model_backup.pkl
+feature_cols_backup.pkl
+corrosion_model.joblib
