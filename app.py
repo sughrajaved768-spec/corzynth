@@ -91,6 +91,8 @@ def save_result_csv(v, rate, life_raw, risk, filename=None):
         "Residual (ppm)": round(v.get("residual_ppm", 0), 1),
         "Velocity (m/s)": round(v.get("velocity", 0), 3),
         "Water Cut (%)": v.get("water_cut", 0),
+        "Oil Rate (bbl/d)": v.get("oil_rate", 0),
+        "Gas Rate (MMscfd)": v.get("gas_rate", 0),
         "Corrosion Rate (mm/yr)": round(rate, 4),
         "Remaining Life (yrs)": round(min(life_raw, DESIGN_LIFE), 1),
         "Risk": risk,
@@ -1156,10 +1158,7 @@ def smart_recommendation(v, rate, life, target_life=10.0, price_per_gallon=3.0):
     yearly_savings = daily_savings * 365
  
     lines = []
-    optimal_ml_min = optimal_qt * 946 / 1440
-    lines.append(("🎯", f"**Recommended dose: {optimal_dose:.0f} ppm** | "
-                        f"**Daily: {optimal_qt:.2f} quarts/day** (at {water_bbl} bbl/d water) | "
-                        f"**Continuous: {optimal_ml_min:.2f} mL/min pump setting**"))
+    lines.append(("🎯", f"**Recommended dose: {optimal_dose:.0f} ppm** ({optimal_qt:.2f} quarts/day at {water_bbl} bbl/d water)"))
     lines.append(("📅", f"**Expected remaining life: {life:.0f} years** at this dose (target: {target_life:.0f} years)"))
     if current_residual > optimal_dose:
         lines.append(("💰", f"**Potential savings: ${yearly_savings:,.0f}/year** by reducing from {current_residual:.0f} ppm to {optimal_dose:.0f} ppm"))
@@ -1923,7 +1922,7 @@ def render_header():
  
 PAGES = [
     "🏠 Home", "🔮 Prediction", "🧪 Chemical Advisor", "💊 Dose Optimizer",
-    "💰 ROI Calculator", "🌍 Geophysical", "🏛️ NACE Compliance",
+    "💎 Integrity Value Protection", "🌍 Geophysical", "🏛️ NACE Compliance",
     "🗺️ GIS Map", "🔔 Alerts", "📊 Multi-Well Dashboard", "ℹ️ About"]
 if st.session_state.get("username") == "admin":
     PAGES.insert(len(PAGES) - 1, "🛡️ Audit Log")
@@ -1983,9 +1982,9 @@ if page == "🏠 Home":
     """)
  
     st.markdown("""
-    ### 🧪 Chemical Advisor | 💰 ROI | 🌍 Geophysical | 🏛️ NACE | 🗺️ GIS
+    ### 🧪 Chemical Advisor | 💎 Integrity Value Protection | 🌍 Geophysical | 🏛️ NACE | 🗺️ GIS
     - **Chemical Advisor:** recommends chemical + dose for your condition
-    - **ROI Calculator:** shows if inhibitor program saves money
+    - **Integrity Value Protection:** quantifies Expected Annual Loss and optimal risk-reduction roadmap
     - **Geophysical / GIS Map:** upload CSV with Latitude + Longitude
     - **NACE Compliance:** checks CP potential and coating integrity
     """)
@@ -2694,8 +2693,9 @@ Protection levels off. Extra inhibitor adds cost and can cause emulsions or foam
                                 f"{v.get('residual_ppm', 0):.0f} ppm is above optimal. "
                                 f"Reducing to 50 ppm residual still meets your target "
                                 f"({r_check:.3f} mm/yr ≤ {target_rate:.3f} mm/yr).\n\n"
-                                f"**Action:** Reduce the daily dose to the amount shown in "
-                                f"🎯 Smart Recommendation below, to save chemical without losing protection."
+                                f"**Action:** Reduce daily dose to "
+                                f"{50 * water_bbl_opt * 0.00035:.2f} quarts/day "
+                                f"to save chemical without losing protection."
                             )
                         else:
                             st.warning(
@@ -2718,8 +2718,10 @@ Protection levels off. Extra inhibitor adds cost and can cause emulsions or foam
  
                     elif opt_status == "optimal":
                         st.success(
-                            f"✅ **Dose can be optimized** — see 🎯 Smart Recommendation below for the "
-                            f"recommended dose. | Achieved rate: {opt_rate:.3f} mm/yr"
+                            f"✅ **OPTIMIZED DOSE: {opt_dose:.0f} ppm** | "
+                            f"Daily: {opt_qt_day:.2f} quarts/day | "
+                            f"Continuous: {opt_ml_min:.2f} mL/min pump setting | "
+                            f"Achieved rate: {opt_rate:.3f} mm/yr"
                         )
  
                     else:
@@ -2732,6 +2734,8 @@ Protection levels off. Extra inhibitor adds cost and can cause emulsions or foam
                         )
  
                     st.info(
+                        f"**Daily basis:** {opt_qt_day:.2f} quarts/day | "
+                        f"**Continuous form:** {opt_ml_min:.2f} mL/min | "
                         f"Predicted rate: {opt_rate:.3f} mm/yr | "
                         f"Estimated life: {est_life:.1f} yr"
                     )
@@ -3315,42 +3319,445 @@ elif page == "💊 Dose Optimizer":
     st.header("💊 Dose Optimizer & Re-dosing Schedule")
     st.info("Use the 🔮 Prediction page — Best Dose optimized by corrosion rate (quarts/day), day-by-day Re-dosing Schedule, and residual inhibitor in quarts are built in.")
  
-elif page == "💰 ROI Calculator":
+elif page == "💎 Integrity Value Protection":
     render_header()
-    st.header("💰 ROI Calculator")
-    c1, c2, c3 = st.columns(3)
-    pipe_km = c1.number_input("Pipeline Length (km)", 1, 1000, 50, 5)
-    fail_cost = c2.number_input("Failure Cost ($/event)", 10000, 10000000, 500000, 10000)
-    years = c3.number_input("Period (years)", 1, 30, 10, 1)
-    c4, c5 = st.columns(2)
-    dose = c4.number_input("Dose (ppm)", 0, 500, 50, 5)
-    chem_cost = c5.number_input("Chemical Cost ($/L)", 1, 100, 15, 1)
- 
-    if st.button("💰 Calculate ROI", type="primary", use_container_width=True):
-        v0 = dict(fluid="🛢️ Crude Oil", pressure=1000, temp=150, wt=8,
-                  material="API 5L X52", coating_condition="Good", cp_on="Yes",
-                  co2=2, h2s=100, ph=6.5, dose=0)
-        r0, _, _, _, _, _ = full_calculation(v0)
-        r1, _, _, _, _, _ = full_calculation({**v0, "dose": dose})
-        f0 = r0 * years * 0.1
-        f1 = r1 * years * 0.1
-        savings = (f0 - f1) * fail_cost
-        daily = pipe_km * 1000 * 0.0001 * dose / 1000
-        spend = daily * 365 * years * chem_cost
-        net = savings - spend
-        roi = (net / spend * 100) if spend > 0 else 0
-        a, b, c = st.columns(3)
-        a.metric("Rate w/o Inhibitor", f"{r0:.3f} mm/yr")
-        b.metric("Rate with Inhibitor", f"{r1:.3f} mm/yr")
-        c.metric("Net Benefit", f"${net:,.0f}")
-        d1, d2 = st.columns(2)
-        d1.metric("Program Cost", f"${spend:,.0f}")
-        d2.metric("ROI", f"{roi:.0f}%")
-        if roi > 0:
-            st.success(f"✅ Inhibitor program saves ${net:,.0f} over {years} years")
+    st.header("💎 Integrity Value Protection Engine")
+
+    # ── Easy Guide ──────────────────────────────────────────────────────
+    with st.expander("📖 How to Use This Page (Simple Guide)", expanded=True):
+        st.markdown("""
+### What this page does (in simple words)
+
+This tool answers one important business question:
+
+> **“How much money is our field at risk of losing every year because of corrosion, and which wells should we fix first to reduce that risk the most?”**
+
+It turns your technical corrosion results into **clear dollar numbers** that managers understand.
+
+---
+
+### Step-by-step how to use it
+
+1. **Save your wells first**  
+   Go to the **🔮 Prediction** page → calculate each well → click **💾 Save Results to Database**.  
+   You need at least one saved well for this page to work.
+
+2. **Adjust the money assumptions** (optional but recommended)  
+   Open the settings box below and change:
+   - Oil price and Gas price (what you sell for)
+   - Repair cost (how much it costs to fix a failed line)
+   - Environmental / cleanup cost
+   - How many days of production you would lose if a line fails
+
+3. **Look at the big numbers**  
+   The most important number is **Total Expected Annual Loss**.  
+   This is the statistical amount of money the field is expected to lose per year due to corrosion-related failures.
+
+4. **Look at the charts**  
+   - The bar chart shows which wells are the most expensive risks  
+   - The donut chart shows how much of the total risk comes from HIGH / MEDIUM / LOW wells  
+   - The waterfall chart shows how much risk you can remove if you take action
+
+5. **Follow the Action Roadmap**  
+   It tells you exactly which wells to focus on first and what to do.
+
+6. **Download the Executive Report**  
+   Click the blue button at the bottom to get a clean Word report you can send to your manager or integrity team.
+
+---
+
+### Key terms explained simply
+
+| Term | Meaning |
+|------|--------|
+| **Expected Annual Loss (EAL)** | The average amount of money you are statistically expected to lose per year from corrosion failures |
+| **Consequence of Failure** | How much money a single failure would cost (lost production + repair + environmental) |
+| **Probability of Failure (PoF)** | Chance that a well/line fails in one year (based on remaining life) |
+| **Risk Reduction** | How much of the total EAL you can remove by improving the highest-risk wells |
+
+This page is designed so both engineers and managers can understand it quickly.
+        """)
+
+    st.markdown("""
+    ---
+    **This engine calculates Expected Annual Loss (EAL)** for every saved well  
+    and shows you the highest-value actions to reduce financial risk.
+    """)
+
+    csv_file = user_csv_file()
+
+    if not os.path.exists(csv_file):
+        st.warning("📁 No saved wells yet. Go to **🔮 Prediction**, calculate a well, and click **💾 Save Results to Database** first.")
+    else:
+        try:
+            df = pd.read_csv(csv_file)
+        except Exception as e:
+            st.error(f"Could not read database: {e}")
+            df = pd.DataFrame()
+
+        if len(df) == 0:
+            st.warning("Database is empty — save at least one well calculation first.")
         else:
-            st.warning("⚠️ Review program economics")
- 
+            st.success(f"✅ Loaded {len(df)} saved well(s) — ready for analysis")
+
+            # ── Parameters ──────────────────────────────────────────────
+            st.subheader("1. Money & Risk Assumptions")
+            st.caption("These numbers convert technical risk into real dollars. Change them to match your field.")
+
+            with st.expander("⚙️ Click here to adjust prices, repair costs and risk assumptions", expanded=False):
+                c1, c2, c3 = st.columns(3)
+                oil_price = c1.number_input("Oil Price ($/bbl)", min_value=20.0, max_value=200.0, value=75.0, step=1.0, key="ivpe_oil")
+                gas_price = c2.number_input("Gas Price ($/Mscf)", min_value=0.5, max_value=20.0, value=3.5, step=0.1, key="ivpe_gas")
+                repair_cost = c3.number_input("Typical Repair / Replacement Cost ($)", min_value=50000, max_value=50000000, value=1500000, step=50000, key="ivpe_repair")
+
+                c4, c5, c6 = st.columns(3)
+                env_cost = c4.number_input("Environmental / Cleanup Cost ($)", min_value=0, max_value=20000000, value=500000, step=50000, key="ivpe_env")
+                production_days = c5.number_input("Lost production days if a failure happens", min_value=1, max_value=180, value=30, step=1, key="ivpe_days")
+                risk_reduction_pct = c6.slider("How much risk can we remove with good actions? (%)", 20, 80, 55, 5, key="ivpe_reduction")
+
+                st.markdown("**Probability of Failure settings** (advanced – usually leave as default)")
+                p1, p2, p3 = st.columns(3)
+                pof_high = p1.slider("Chance of failure if life ≤ 5 years", 0.05, 0.50, 0.25, 0.01, key="ivpe_pof_high")
+                pof_med  = p2.slider("Chance of failure if life 5–15 years", 0.01, 0.20, 0.08, 0.01, key="ivpe_pof_med")
+                pof_low  = p3.slider("Chance of failure if life > 15 years", 0.001, 0.05, 0.015, 0.001, key="ivpe_pof_low")
+
+            # ── Build results ───────────────────────────────────────────
+            rows = []
+            for _, r in df.iterrows():
+                well = str(r.get("Well / Stream Name", "Unnamed"))
+                life = float(r.get("Remaining Life (yrs)", 20))
+                rate = float(r.get("Corrosion Rate (mm/yr)", 0.1))
+                risk = str(r.get("Risk", "MEDIUM")).upper()
+
+                oil_rate = float(r.get("Oil Rate (bbl/d)", 0) or 0)
+                gas_rate = float(r.get("Gas Rate (MMscfd)", 0) or 0)
+                if oil_rate == 0 and gas_rate == 0:
+                    fluid = str(r.get("Fluid", "")).lower()
+                    if "gas" in fluid:
+                        gas_rate = 10.0
+                    elif "water" in fluid:
+                        oil_rate = 0
+                    else:
+                        oil_rate = 1500.0
+
+                daily_prod_value = oil_rate * oil_price + gas_rate * 1000 * gas_price
+                lost_prod = daily_prod_value * production_days
+                consequence = lost_prod + repair_cost + env_cost
+
+                if life <= 5:
+                    pof = pof_high
+                elif life <= 15:
+                    pof = pof_med
+                else:
+                    pof = pof_low
+
+                if risk == "HIGH":
+                    pof = max(pof, pof_high * 0.9)
+                elif risk == "LOW":
+                    pof = min(pof, pof_low * 1.5)
+
+                eal = pof * consequence
+
+                rows.append({
+                    "Well": well,
+                    "Remaining Life (yrs)": round(life, 1),
+                    "Risk": risk,
+                    "Corrosion Rate (mm/yr)": round(rate, 3),
+                    "Est. Daily Production Value ($)": round(daily_prod_value, 0),
+                    "Consequence of Failure ($)": round(consequence, 0),
+                    "Annual PoF": round(pof, 4),
+                    "Expected Annual Loss ($)": round(eal, 0),
+                })
+
+            res_df = pd.DataFrame(rows)
+            res_df = res_df.sort_values("Expected Annual Loss ($)", ascending=False).reset_index(drop=True)
+
+            total_eal = res_df["Expected Annual Loss ($)"].sum()
+            high_eal = res_df[res_df["Risk"] == "HIGH"]["Expected Annual Loss ($)"].sum()
+            med_eal = res_df[res_df["Risk"] == "MEDIUM"]["Expected Annual Loss ($)"].sum()
+            low_eal = res_df[res_df["Risk"] == "LOW"]["Expected Annual Loss ($)"].sum()
+
+            reduced_eal = total_eal * (1 - risk_reduction_pct / 100)
+            risk_reduction_value = total_eal - reduced_eal
+
+            # ── Key Metrics ─────────────────────────────────────────────
+            st.markdown("---")
+            st.subheader("2. Big Picture – How Much Money Is at Risk?")
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Total Expected Annual Loss", f"${total_eal:,.0f}", help="Statistical money the field is expected to lose per year")
+            m2.metric("Coming from HIGH Risk Wells", f"${high_eal:,.0f}")
+            m3.metric("Money We Can Protect", f"${risk_reduction_value:,.0f}",
+                      f"if we act on top wells (−{risk_reduction_pct}%)")
+            m4.metric("Wells Analysed", len(res_df))
+
+            if total_eal > 5_000_000:
+                st.error(f"🔴 **High financial exposure**: The field is statistically expected to lose **${total_eal:,.0f}** per year due to corrosion.")
+            elif total_eal > 1_000_000:
+                st.warning(f"🟡 **Moderate exposure**: Expected annual loss is **${total_eal:,.0f}**.")
+            else:
+                st.success(f"🟢 **Exposure is relatively controlled**: Expected annual loss is **${total_eal:,.0f}**.")
+
+            # ── Visual Analytics ────────────────────────────────────────
+            st.subheader("3. Visual Risk Analytics")
+            st.caption("These charts help you see the risk clearly at a glance.")
+
+            import plotly.graph_objects as go
+
+            col_left, col_right = st.columns(2)
+
+            with col_left:
+                top_show = res_df.head(min(12, len(res_df))).iloc[::-1]
+                colors = []
+                for rk in top_show["Risk"]:
+                    if rk == "HIGH":
+                        colors.append("#e74c3c")
+                    elif rk == "MEDIUM":
+                        colors.append("#f39c12")
+                    else:
+                        colors.append("#2ecc71")
+
+                fig_bar = go.Figure(go.Bar(
+                    x=top_show["Expected Annual Loss ($)"],
+                    y=top_show["Well"],
+                    orientation="h",
+                    marker_color=colors,
+                    text=[f"${v:,.0f}" for v in top_show["Expected Annual Loss ($)"]],
+                    textposition="outside",
+                    hovertemplate="<b>%{y}</b><br>Expected Annual Loss: $%{x:,.0f}<extra></extra>"
+                ))
+                fig_bar.update_layout(
+                    title="Which Wells Carry the Most Financial Risk?",
+                    xaxis_title="Expected Annual Loss ($)",
+                    yaxis_title="",
+                    template="plotly_dark",
+                    paper_bgcolor="#1a2530",
+                    plot_bgcolor="#1a2530",
+                    height=max(340, 30 * len(top_show)),
+                    margin=dict(l=20, r=50, t=50, b=40),
+                    showlegend=False
+                )
+                st.plotly_chart(fig_bar, use_container_width=True)
+
+            with col_right:
+                risk_vals = [high_eal, med_eal, low_eal]
+                risk_labels = ["HIGH Risk", "MEDIUM Risk", "LOW Risk"]
+                risk_colors = ["#e74c3c", "#f39c12", "#2ecc71"]
+
+                fig_donut = go.Figure(go.Pie(
+                    labels=risk_labels,
+                    values=risk_vals,
+                    hole=0.55,
+                    marker_colors=risk_colors,
+                    textinfo="label+percent",
+                    hovertemplate="%{label}<br>$%{value:,.0f}<br>%{percent}<extra></extra>"
+                ))
+                fig_donut.update_layout(
+                    title="Where Does the Total Risk Come From?",
+                    template="plotly_dark",
+                    paper_bgcolor="#1a2530",
+                    height=400,
+                    margin=dict(l=20, r=20, t=50, b=20),
+                    showlegend=True
+                )
+                st.plotly_chart(fig_donut, use_container_width=True)
+
+            # Waterfall
+            st.markdown("#### What happens if we take action on the highest-risk wells?")
+            fig_wf = go.Figure(go.Waterfall(
+                name="EAL",
+                orientation="v",
+                measure=["absolute", "relative", "total"],
+                x=["Current Expected Loss", f"Risk We Can Remove (−{risk_reduction_pct}%)", "Expected Loss After Actions"],
+                y=[total_eal, -risk_reduction_value, reduced_eal],
+                text=[f"${total_eal:,.0f}", f"−${risk_reduction_value:,.0f}", f"${reduced_eal:,.0f}"],
+                textposition="outside",
+                connector={"line": {"color": "#7f8c8d"}},
+                decreasing={"marker": {"color": "#27ae60"}},
+                increasing={"marker": {"color": "#e74c3c"}},
+                totals={"marker": {"color": "#2980b9"}}
+            ))
+            fig_wf.update_layout(
+                title="Current Risk → Risk After Good Actions",
+                template="plotly_dark",
+                paper_bgcolor="#1a2530",
+                plot_bgcolor="#1a2530",
+                height=380,
+                showlegend=False,
+                yaxis_title="Expected Annual Loss ($)"
+            )
+            st.plotly_chart(fig_wf, use_container_width=True)
+
+            # ── Detailed Table ──────────────────────────────────────────
+            st.subheader("4. Full Ranking – All Wells by Financial Risk")
+            st.caption("Sorted from highest Expected Annual Loss to lowest.")
+
+            st.dataframe(
+                res_df.style.format({
+                    "Est. Daily Production Value ($)": "${:,.0f}",
+                    "Consequence of Failure ($)": "${:,.0f}",
+                    "Expected Annual Loss ($)": "${:,.0f}",
+                    "Annual PoF": "{:.1%}",
+                }),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            # ── Action Roadmap ──────────────────────────────────────────
+            st.subheader("5. What Should We Do First? (Action Roadmap)")
+            st.caption("Focus on the wells at the top — they give the biggest reduction in financial risk.")
+
+            top_n = min(8, len(res_df))
+            roadmap = []
+            for i, row in res_df.head(top_n).iterrows():
+                life = row["Remaining Life (yrs)"]
+                eal = row["Expected Annual Loss ($)"]
+                risk = row["Risk"]
+
+                if life < 8 or risk == "HIGH":
+                    action = "Increase residual inhibitor to 25–40 ppm and check that injection is reliable. Plan UT inspection within 6–12 months."
+                    impact = "High impact – can significantly reduce chance of failure"
+                elif life < 15:
+                    action = "Optimize the dose (avoid overdosing), keep residual between 20–35 ppm, and schedule the next inspection."
+                    impact = "Medium impact – keeps risk under control at lower chemical cost"
+                else:
+                    action = "Continue the current program. Check residual every month."
+                    impact = "Low impact – just keep monitoring"
+
+                roadmap.append({
+                    "Priority": i + 1,
+                    "Well": row["Well"],
+                    "Current EAL ($)": f"${eal:,.0f}",
+                    "Recommended Action": action,
+                    "Expected Impact": impact
+                })
+
+            st.dataframe(pd.DataFrame(roadmap), use_container_width=True, hide_index=True)
+
+            # ── Management Summary ──────────────────────────────────────
+            st.markdown("---")
+            st.subheader("6. Short Summary for Management")
+
+            st.success(f"""
+**Quick Summary**
+
+- We analysed **{len(res_df)}** wells.
+- The field currently carries an Expected Annual Loss of **${total_eal:,.0f}**.
+- The single highest-risk well is **{res_df.iloc[0]['Well']}** (**${res_df.iloc[0]['Expected Annual Loss ($)']:,.0f}**).
+- If we act on the top wells, we can realistically protect about **${risk_reduction_value:,.0f}** per year.
+- Recommended focus: Start with the top 3–5 wells in the Action Roadmap above.
+            """)
+
+            # ── Downloads ───────────────────────────────────────────────
+            st.subheader("7. Download Reports")
+
+            col_dl1, col_dl2 = st.columns(2)
+
+            with col_dl1:
+                csv_buf = res_df.to_csv(index=False).encode("utf-8-sig")
+                st.download_button(
+                    "📥 Download Full Data (CSV)",
+                    data=csv_buf,
+                    file_name="Corzynth_Integrity_Value_Protection.csv",
+                    mime="text/csv",
+                    key="ivpe_dl_csv"
+                )
+
+            with col_dl2:
+                from docx import Document
+                from docx.shared import Pt
+                from docx.enum.text import WD_ALIGN_PARAGRAPH
+                from io import BytesIO
+
+                doc = Document()
+
+                title = doc.add_heading("CORZYNTH — Integrity Value Protection", 0)
+                title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+                sub = doc.add_paragraph()
+                sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                run = sub.add_run("Executive Management Report")
+                run.bold = True
+                run.font.size = Pt(14)
+
+                meta = doc.add_paragraph()
+                meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                meta.add_run(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}  |  Engine v{ENGINE_VERSION}  |  Wells analysed: {len(res_df)}")
+
+                doc.add_paragraph()
+
+                doc.add_heading("1. Key Financial Numbers", level=1)
+                table = doc.add_table(rows=5, cols=2)
+                table.style = "Light Grid Accent 1"
+                data_rows = [
+                    ("Total Expected Annual Loss (Current)", f"${total_eal:,.0f}"),
+                    ("Coming from HIGH Risk Wells", f"${high_eal:,.0f}"),
+                    ("Coming from MEDIUM Risk Wells", f"${med_eal:,.0f}"),
+                    ("Expected Loss After Recommended Actions", f"${reduced_eal:,.0f}"),
+                    ("Money We Can Protect Per Year", f"${risk_reduction_value:,.0f}"),
+                ]
+                for i, (k, v) in enumerate(data_rows):
+                    table.rows[i].cells[0].text = k
+                    table.rows[i].cells[1].text = v
+
+                doc.add_paragraph()
+
+                doc.add_heading("2. Highest Risk Wells (Top 5)", level=1)
+                top5 = res_df.head(5)
+                t2 = doc.add_table(rows=1, cols=4)
+                t2.style = "Light Grid Accent 1"
+                hdr = t2.rows[0].cells
+                hdr[0].text = "Well"
+                hdr[1].text = "Risk Level"
+                hdr[2].text = "Remaining Life (years)"
+                hdr[3].text = "Expected Annual Loss"
+                for _, row in top5.iterrows():
+                    cells = t2.add_row().cells
+                    cells[0].text = str(row["Well"])
+                    cells[1].text = str(row["Risk"])
+                    cells[2].text = f"{row['Remaining Life (yrs)']:.1f}"
+                    cells[3].text = f"${row['Expected Annual Loss ($)']:,.0f}"
+
+                doc.add_paragraph()
+
+                doc.add_heading("3. Recommended Priority Actions", level=1)
+                for item in roadmap[:5]:
+                    p = doc.add_paragraph(style="List Number")
+                    p.add_run(f"{item['Well']}  —  Current risk {item['Current EAL ($)']}").bold = True
+                    doc.add_paragraph(item["Recommended Action"])
+                    doc.add_paragraph(f"Expected impact: {item['Expected Impact']}")
+
+                doc.add_paragraph()
+
+                doc.add_heading("4. Clear Recommendation", level=1)
+                doc.add_paragraph(
+                    f"The current portfolio carries an Expected Annual Loss of ${total_eal:,.0f}. "
+                    f"By focusing on the highest-risk wells and following the recommended actions, "
+                    f"the company can realistically protect approximately ${risk_reduction_value:,.0f} per year. "
+                    f"This is currently the highest-value opportunity identified by the Corzynth Integrity Value Protection Engine."
+                )
+
+                doc.add_paragraph()
+                foot = doc.add_paragraph()
+                foot.add_run(
+                    "Note: This report is for engineering and management decision support. "
+                    "The numbers depend on the assumptions entered (prices, repair costs, probability settings). "
+                    "Always review with actual field data and professional judgment before making final decisions."
+                ).italic = True
+
+                buf = BytesIO()
+                doc.save(buf)
+                buf.seek(0)
+
+                st.download_button(
+                    "📄 Download Executive Report for Management (Word)",
+                    data=buf,
+                    file_name=f"Corzynth_Executive_Report_{datetime.now().strftime('%Y%m%d')}.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    key="ivpe_exec_report",
+                    type="primary"
+                )
+
 elif page == "🌍 Geophysical":
     render_header()
     st.header("🌍 Geophysical Data — Upload & Map")
@@ -3593,6 +4000,7 @@ elif page == "ℹ️ About":
 - 📊 Multi-Well Dashboard (working)
 - 💊 Residual Inhibitor in QUARTS
 - 💊 Daily quarts OPTIMIZED by corrosion rate
+- 💎 Integrity Value Protection Engine (Expected Annual Loss + optimal action roadmap)
 - 💾 Save Data — CSV database
 - 📄 COMPLETE Word Report
  
